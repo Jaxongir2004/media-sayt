@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Media va axborot savodxonligi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head>
+<body><main id="app"></main>
+<script>
+const DOTS='<div class="dots"><i style="background:#00a3d9"></i><i style="background:#e5007e"></i><i style="background:#ffd500"></i></div>';
+const $=s=>document.querySelector(s),app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const store={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}},clear:()=>{try{localStorage.clear()}catch{}}};
+async function api(fn,body){
+  const r=await fetch('/.netlify/functions/'+fn,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(store.get('tok')||'')},body:JSON.stringify(body||{})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||'Xato');
+  return d;
+}
+function login(){
+  app.innerHTML=DOTS+`<section class="card"><h1>Media va axborot savodxonligi</h1><p class="sub">Telegramda yuborilgan login va parolni kiriting.</p><form id="f"><input name="login" placeholder="Login" autocapitalize="none" autocomplete="username" required><input name="password" type="password" placeholder="Parol" autocomplete="current-password" required><button>Kirish</button><p class="err" id="e"></p></form></section>`;
+  $('#f').onsubmit=async ev=>{
+    ev.preventDefault();
+    try{const d=await api('login',Object.fromEntries(new FormData(ev.target)));store.set('tok',d.token);store.set('name',d.name);home()}
+    catch(x){$('#e').textContent=x.message}
+  };
+}
+async function home(){
+  try{
+    const d=await api('topics');
+    app.innerHTML=`<header><div><small>Salom,</small><div><b>${esc(store.get('name'))}</b></div></div><button class="ghost" id="out">Chiqish</button></header><h2>Mavzular</h2>`+
+      d.topics.map(t=>`<div class="topic ${t.published?'':'off'}"><span class="n">${t.num}</span><div><div>${esc(t.title)}</div><small>${t.published?'Ochiq':'Hali yuklanmagan, sabr qiling'}</small></div></div>`).join('');
+    $('#out').onclick=()=>{store.clear();login()};
+  }catch{store.clear();login()}
+}
+store.get('tok')?home():login();
+</script></body></html>
