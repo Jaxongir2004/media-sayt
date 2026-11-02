@@ -10,7 +10,7 @@
 const DOTS='<div class="dots"><i style="background:#00a3d9"></i><i style="background:#e5007e"></i><i style="background:#ffd500"></i></div>';
 const $=s=>document.querySelector(s),app=$('#app');
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let T='';try{T=sessionStorage.getItem('at')||''}catch{}
+let T='',dpoll=null;try{T=sessionStorage.getItem('at')||''}catch{}
 async function api(b){
   const r=await fetch('/.netlify/functions/admin',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+T},body:JSON.stringify(b)});
   const d=await r.json().catch(()=>({}));
@@ -18,6 +18,7 @@ async function api(b){
   return d;
 }
 function login(){
+  clearInterval(dpoll);document.body.classList.remove('bigscr');app.style.maxWidth='';
   app.innerHTML=DOTS+`<section class="card"><h1>Admin</h1><form id="f"><input id="p" type="password" placeholder="Admin paroli" required><button>Kirish</button><p class="err" id="e"></p></form></section>`;
   $('#f').onsubmit=async ev=>{
     ev.preventDefault();
@@ -25,14 +26,21 @@ function login(){
     catch(x){$('#e').textContent=x.message}
   };
 }
-async function list(){
-  const d=await api({action:'list_students'});
-  $('#list').innerHTML=`<h2>O'quvchilar (${d.students.length})</h2><div style="overflow-x:auto"><table>`+
-    d.students.map(s=>`<tr><td>${esc(s.first_name)} ${esc(s.last_name)}</td><td>${esc(s.login)}</td><td>${esc(s.nickname||'—')}</td></tr>`).join('')+'</table></div>';
-}
 function panel(){
-  app.innerHTML=`<header><h1>Admin</h1><button class="ghost" id="out">Chiqish</button></header><section class="card"><h2 style="margin-top:0">O'quvchilarni qo'shish</h2><p class="sub">Har qatorga bitta: Ism Familiya</p><textarea id="n" rows="8" placeholder="Jaxongir Olimov"></textarea><button id="add">Qo'shish</button><p class="err" id="e"></p></section><section id="res"></section><section id="list"></section>`;
+  app.innerHTML=`<header><h1>Admin</h1><button class="ghost" id="out">Chiqish</button></header><div class="tabs"><button class="tab" data-v="s">O'quvchilar</button><button class="tab" data-v="t">Mavzular</button><button class="tab" data-v="d">Duel</button><button class="tab" data-v="m" id="mt">Xabarlar</button><button class="tab" data-v="x">Sozlama</button></div><div id="view"></div>`;
   $('#out').onclick=()=>{T='';try{sessionStorage.clear()}catch{}login()};
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>show(b.dataset.v));
+  api({action:'list_messages'}).then(d=>{if(d.unread)$('#mt').textContent='Xabarlar ('+d.unread+')'}).catch(()=>{});
+  show('t');
+}
+function show(v){
+  clearInterval(dpoll);document.body.classList.remove('bigscr');
+  app.style.maxWidth=v==='d'?'1200px':'';
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  ({s:students,t:topics,d:duelView,m:messages,x:settingsView})[v]().catch(x=>{if(x.message==='Qayta kiring')login();else $('#view').innerHTML=`<p class="err">${esc(x.message)}</p>`});
+}
+async function students(){
+  $('#view').innerHTML=`<section class="card"><h2 style="margin-top:0">O'quvchilarni qo'shish</h2><p class="sub">Har qatorga bitta: Ism Familiya</p><textarea id="n" rows="6" placeholder="Jaxongir Olimov"></textarea><button id="add">Qo'shish</button><p class="err" id="e"></p></section><section id="res"></section><section id="list"></section>`;
   $('#add').onclick=async()=>{
     try{
       const d=await api({action:'add_students',names:$('#n').value});
@@ -42,7 +50,122 @@ function panel(){
       $('#n').value='';$('#e').textContent='';list();
     }catch(x){$('#e').textContent=x.message}
   };
-  list().catch(login);
+  $('#list').onclick=async ev=>{
+    const btn=ev.target.closest('[data-a]');if(!btn)return;
+    const id=+btn.closest('.st').dataset.id,a=btn.dataset.a;
+    let op,value,reason;
+    if(a==='nick'){value=prompt("Yangi nickname (bo'sh qoldirsangiz tozalanadi):","");if(value===null)return;op='set_nick'}
+    else if(a==='lock')op='toggle_lock';
+    else if(a==='hide')op='toggle_hidden';
+    else if(a==='blk')op='toggle_block';
+    else if(a==='brk'){value=prompt("Pauza necha daqiqa bo'lsin? (0 = pauzani bekor qilish)","0");if(value===null)return;op='set_break'}
+    else if(a==='reset'){value=prompt("Qaysi mavzu natijasi nolga tushirilsin? (mavzu raqami)","");if(!value)return;op='reset_topic'}
+    else if(a==='adj'){value=prompt("Ball qo'shish yoki ayirish (masalan 20 yoki -10):","");if(!value)return;reason=prompt("Sababi:","")||'';op='adjust'}
+    else if(a==='pw'){if(!confirm('Yangi parol yaratilsinmi? Eskisi ishlamay qoladi.'))return;op='reset_password'}
+    try{
+      const d=await api({action:'student_action',id,op,value,reason});
+      if(d.password)prompt('Yangi parol (nusxalab oling, qayta ko\'rsatilmaydi):',d.password);
+      list();
+    }catch(x){alert(x.message)}
+  };
+  await list();
+}
+async function list(){
+  const d=await api({action:'list_students'});
+  const pause=s=>s.break_until&&new Date(s.break_until)>Date.now()?Math.ceil((new Date(s.break_until)-Date.now())/60000)+' daq pauza':'';
+  $('#list').innerHTML=`<h2>O'quvchilar (${d.students.length})</h2>`+d.students.map(s=>{
+    const flags=[s.nick_locked?'nickname qulflangan':'',s.hidden?'reytingda yashirin':'',s.is_blocked?'bloklangan':'',pause(s)].filter(Boolean).join(' · ');
+    const btns=[['nick','Nickname'],['lock',s.nick_locked?'Qulfni ochish':'Qulflash'],['hide',s.hidden?'Reytingga qaytarish':'Yashirish'],['brk','Pauza'],['reset','Mavzuni nolga'],['adj','Ball'],['pw','Parol'],['blk',s.is_blocked?'Blokdan chiqarish':'Bloklash']];
+    return `<div class="st" data-id="${s.id}"><div><b>${esc(s.nickname||'—')}</b> <small>(${esc(s.first_name)} ${esc(s.last_name)} · ${esc(s.login)})</small></div>${flags?`<small>${esc(flags)}</small>`:''}<div class="acts">${btns.map(([k,l])=>`<button class="ghost" data-a="${k}">${l}</button>`).join('')}</div></div>`;
+  }).join('');
+}
+async function duelView(){
+  const [st,tp]=await Promise.all([api({action:'list_students'}),api({action:'list_topics'})]);
+  const opts=st.students.filter(s=>!s.is_blocked).map(s=>`<option value="${s.id}">${esc(s.nickname||s.first_name)} (${esc(s.first_name)} ${esc(s.last_name)})</option>`).join('');
+  $('#view').innerHTML=`<section class="card" id="dform"><h2 style="margin-top:0">Yangi duel</h2><label class="fld">1-o'quvchi</label><select id="da">${opts}</select><label class="fld">2-o'quvchi</label><select id="db">${opts}</select><label class="fld">Mavzular (belgilanmasa, hamma ochiq mavzular)</label>${tp.topics.filter(t=>t.published).map(t=>`<label style="display:block;margin-bottom:6px"><input type="checkbox" class="dt" value="${t.num}" style="width:auto;margin:0 8px 0 0">${t.num}. ${esc(t.title)}</label>`).join('')||'<p class="sub">Ochiq mavzu yo\'q</p>'}<label class="fld" style="margin-top:10px">Savollar soni</label><input id="dc" type="number" min="1" value="15"><button id="dgo">Duelni boshlash</button><button class="ghost" id="dbig" style="margin-top:8px;width:100%">Katta ekran</button><p class="err" id="e"></p></section><div id="board"></div>`;
+  $('#view').onclick=async ev=>{
+    try{
+      if(ev.target.closest('#dgo')){
+        $('#e').textContent='';
+        const r=await api({action:'duel_create',a:$('#da').value,b:$('#db').value,count:$('#dc').value,topics:[...document.querySelectorAll('.dt:checked')].map(x=>x.value)});
+        $('#e').textContent='';poll();
+      }else if(ev.target.closest('#dbig')){
+        document.body.classList.add('bigscr');
+        try{document.documentElement.requestFullscreen()}catch{}
+      }else if(ev.target.closest('#dexit')){
+        document.body.classList.remove('bigscr');
+        try{if(document.fullscreenElement)document.exitFullscreen()}catch{}
+      }else if(ev.target.closest('#dcx')){
+        if(confirm('Duel bekor qilinsinmi?')){await api({action:'duel_cancel'});poll()}
+      }
+    }catch(x){const e=$('#e');if(e)e.textContent=x.message;else alert(x.message)}
+  };
+  poll();dpoll=setInterval(poll,1000);
+}
+async function poll(){
+  try{
+    const d=await api({action:'duel_state'});
+    const b=$('#board');if(!b)return;
+    const x=d.duel;
+    if(!x){b.innerHTML='';return}
+    const side=(s,key)=>`<div class="side ${x.winner===key?'win':''}"><div class="nm">${esc(s.name)}</div><div class="sc">${s.correct}<small> / ${x.total}</small></div><div class="dots2">${Array.from({length:x.total},(_,i)=>`<i class="${i<s.dots.length?(s.dots[i]?'g':'r'):''}"></i>`).join('')}</div>${s.cur?`<div><small>Savol ${s.cur.n}</small><div class="qt">${esc(s.cur.text)}</div>${s.cur.options.map((o,i)=>`<div class="co">${'ABCD'[i]}) ${esc(o)}</div>`).join('')}</div>`:`<div><b>Tugatdi</b> · ${(s.ms/1000).toFixed(1)} s</div>`}</div>`;
+    const banner=x.status==='finished'?`<div class="winner">${x.winner==='draw'?'Durang!':'G\'olib: '+esc(x.winner==='a'?x.a.name:x.b.name)}</div>`:'';
+    b.innerHTML=`<div style="text-align:right;margin-bottom:8px"><button class="ghost bigonly" id="dexit">Ekrandan chiqish</button></div>`+banner+`<div class="duel">${side(x.a,'a')}${side(x.b,'b')}</div>`+(x.status==='running'?`<button class="ghost" id="dcx" style="margin-top:12px">Duelni bekor qilish</button>`:'');
+  }catch{}
+}
+async function messages(){
+  const d=await api({action:'list_messages'});
+  $('#view').innerHTML=d.messages.length?d.messages.map(m=>`<div class="card" style="margin-bottom:10px;${m.is_read?'opacity:.65':''}"><small>${esc(m.students?.nickname||'—')} (${esc(m.students?.first_name)} ${esc(m.students?.last_name)}) · ${esc(new Date(m.created_at).toLocaleString())}</small><p style="white-space:pre-wrap;margin:8px 0">${esc(m.body)}</p>${m.is_read?'':`<button class="ghost rd" data-id="${m.id}">O'qildi</button>`}</div>`).join(''):'<p class="sub">Xabarlar yo\'q</p>';
+  $('#mt').textContent='Xabarlar'+(d.unread?' ('+d.unread+')':'');
+  $('#view').onclick=async ev=>{const b=ev.target.closest('.rd');if(!b)return;try{await api({action:'mark_read',id:+b.dataset.id});messages()}catch(x){alert(x.message)}};
+}
+const SK=[['question_seconds','Har savolga vaqt (soniya)'],['break_minutes','Testlar orasidagi pauza (daqiqa)'],['confirm_runs','Tasdiqlash testlari soni (100% dan keyin)'],['test_size','Bitta testdagi savollar soni'],['nick_days','Nickname o\'zgartirish oralig\'i (kun)'],['reading_seconds','Mavzuni o\'qish vaqti (soniya)']];
+async function settingsView(){
+  const d=await api({action:'get_settings'});
+  $('#view').innerHTML=`<section class="card">`+SK.map(([k,l])=>`<label class="fld" for="s_${k}">${l}</label><input id="s_${k}" type="number" min="0" value="${esc(d.settings[k]??'')}">`).join('')+`<button id="sv">Saqlash</button><p class="err" id="e"></p><p class="ok" id="o"></p></section>`;
+  $('#sv').onclick=async()=>{
+    $('#e').textContent='';$('#o').textContent='';
+    const values={};SK.forEach(([k])=>{const v=$('#s_'+k).value;if(v!=='')values[k]=v});
+    try{await api({action:'set_settings',values});$('#o').textContent='Saqlandi'}catch(x){$('#e').textContent=x.message}
+  };
+}
+async function topics(){
+  const d=await api({action:'list_topics'});
+  $('#view').innerHTML=d.topics.map(t=>`<div data-n="${t.num}"><div class="topic" style="cursor:pointer"><span class="n">${t.num}</span><div style="flex:1"><div>${esc(t.title)}</div><small>${t.count} ta savol</small></div><button class="ghost pub" data-n="${t.num}" data-p="${t.published?1:0}">${t.published?'Ochiq':'Yopiq'}</button></div><div class="qbox" id="q${t.num}"></div></div>`).join('');
+  $('#view').onclick=async ev=>{
+    try{
+      const p=ev.target.closest('.pub');
+      if(p){await api({action:'set_published',num:+p.dataset.n,published:p.dataset.p!=='1'});return topics()}
+      const sm=ev.target.closest('.savem');
+      if(sm){const n=+sm.dataset.n;await api({action:'set_material',num:n,lecture:$('#lm'+n).value,slides_url:$('#su'+n).value});$('#mo'+n).textContent='Saqlandi';return}
+      const del=ev.target.closest('.del');
+      if(del){if(confirm('Savolni arxivlaysizmi?')){await api({action:'archive_question',id:+del.dataset.id});const n=+del.dataset.n;await topics();await openTopic(n)}return}
+      const add=ev.target.closest('.addq');
+      if(add){
+        const n=+add.dataset.n,r=await api({action:'add_questions',num:n,text:$('#t'+n).value});
+        await topics();await openTopic(n,`${r.added} ta savol qo'shildi`+(r.skipped.length?`. Formati noto'g'ri bloklar: ${r.skipped.join(', ')}`:''));return;
+      }
+      const row=ev.target.closest('.topic');
+      if(row)openTopic(+row.parentElement.dataset.n);
+    }catch(x){alert(x.message)}
+  };
+}
+const FORMAT=`Savol matni shu yerda
+A) birinchi variant
+B) ikkinchi variant
+C) uchinchi variant
+D) to'rtinchi variant
+Javob: B
+
+(savollar orasida bitta bo'sh qator qoldiring)`;
+async function openTopic(n,msg){
+  const box=$('#q'+n);
+  if(box.innerHTML&&!msg){box.innerHTML='';return}
+  const [d,m]=await Promise.all([api({action:'list_questions',num:n}),api({action:'get_material',num:n})]);
+  box.innerHTML=`<h2 style="font-size:16px">Mavzu materiali</h2><label class="fld">Prezentatsiya havolasi (https://...)</label><input id="su${n}" value="${esc(m.material.slides_url||'')}" placeholder="https://..."><label class="fld">Maruza matni</label><textarea id="lm${n}" rows="8">${esc(m.material.lecture||'')}</textarea><button class="savem" data-n="${n}">Materialni saqlash</button><p class="ok" id="mo${n}"></p>`+
+    `<h2 style="font-size:16px">Savollar (${d.questions.length})</h2>`+
+    d.questions.map((q,i)=>`<div class="qi"><span>${i+1}. ${esc(q.body)}</span><button class="ghost del" data-id="${q.id}" data-n="${n}">O'chirish</button></div>`).join('')+
+    `<h2 style="font-size:16px">Savol qo'shish</h2><div class="hint">${esc(FORMAT)}</div><textarea id="t${n}" rows="9" placeholder="Bir yoki bir nechta savolni shu formatda qo'ying"></textarea><button class="addq" data-n="${n}">Qo'shish</button>${msg?`<p class="ok">${esc(msg)}</p>`:''}`;
 }
 T?panel():login();
 </script></body></html>

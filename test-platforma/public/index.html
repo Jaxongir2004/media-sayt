@@ -11,13 +11,17 @@ const DOTS='<div class="dots"><i style="background:#00a3d9"></i><i style="backgr
 const $=s=>document.querySelector(s),app=$('#app');
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const store={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}},clear:()=>{try{localStorage.clear()}catch{}}};
+let tick=null,dp=null,rl='overall',seenDuel=0;
 async function api(fn,body){
   const r=await fetch('/.netlify/functions/'+fn,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(store.get('tok')||'')},body:JSON.stringify(body||{})});
   const d=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error(d.error||'Xato');
+  if(!r.ok){const e=new Error(d.error||'Xato');e.status=r.status;throw e}
   return d;
 }
+const mmss=s=>{s=Math.max(0,Math.ceil(s));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+const stop=()=>{clearInterval(tick);clearInterval(dp)};
 function login(){
+  stop();
   app.innerHTML=DOTS+`<section class="card"><h1>Media va axborot savodxonligi</h1><p class="sub">Telegramda yuborilgan login va parolni kiriting.</p><form id="f"><input name="login" placeholder="Login" autocapitalize="none" autocomplete="username" required><input name="password" type="password" placeholder="Parol" autocomplete="current-password" required><button>Kirish</button><p class="err" id="e"></p></form></section>`;
   $('#f').onsubmit=async ev=>{
     ev.preventDefault();
@@ -25,13 +29,162 @@ function login(){
     catch(x){$('#e').textContent=x.message}
   };
 }
-async function home(){
+async function home(tab){
+  stop();tab=tab||'t';
+  let me;
+  try{me=await api('me',{action:'get'})}
+  catch(x){
+    if(x.status===401){store.clear();return login()}
+    app.innerHTML=`<div class="banner">${esc(x.message)}</div><button id="rt">Qayta urinish</button>`;$('#rt').onclick=()=>home(tab);return;
+  }
+  if(!me.nickname)return nickForm(me,true);
+  app.innerHTML=`<header><div><small>Salom,</small><div><b>${esc(store.get('name'))}</b></div></div><button class="ghost" id="out">Chiqish</button></header><div class="tabs">${[['t','Mavzular'],['r','Reyting'],['k','Taklif']].map(([k,l])=>`<button class="tab ${k===tab?'on':''}" data-k="${k}">${l}</button>`).join('')}</div><div id="view"></div>`;
+  $('#out').onclick=()=>{store.clear();login()};
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>home(b.dataset.k));
+  Promise.resolve(({t:topicsView,r:ratingView,k:contactView})[tab](me)).catch(x=>{if(x.status===401){store.clear();login()}else $('#view').innerHTML=`<div class="banner">${esc(x.message)}</div>`});
+  checkDuel();dp=setInterval(checkDuel,3000);
+}
+function nickForm(me,first){
+  stop();
+  app.innerHTML=DOTS+`<section class="card"><h1>${first?'Nickname tanlang':'Nickname'}</h1><p class="sub">Reytingda faqat shu nom ko'rinadi (1–15 belgi).${me.next_change_at&&!first?' Keyingi o\'zgartirish: '+esc(me.next_change_at.slice(0,10))+' dan keyin.':''}</p><form id="f"><input id="nn" maxlength="15" value="${esc(me.nickname||'')}" placeholder="Masalan: Dizayner" required><button>Saqlash</button>${first?'':'<button type="button" class="ghost" id="bk" style="margin-top:10px;width:100%">Orqaga</button>'}<p class="err" id="e"></p></form></section>`;
+  if(!first)$('#bk').onclick=()=>home();
+  $('#f').onsubmit=async ev=>{
+    ev.preventDefault();
+    try{await api('me',{action:'set_nickname',nickname:$('#nn').value});home()}
+    catch(x){$('#e').textContent=x.message}
+  };
+}
+async function topicsView(me){
+  const d=await api('topics');
+  const until=d.break_until?new Date(d.break_until).getTime():0;
+  $('#view').innerHTML=`<div class="banner">Nickname: <b>${esc(me.nickname)}</b> <button class="ghost" id="nk" style="float:right">O'zgartirish</button></div><div class="banner" id="brk" hidden></div>`+
+    d.topics.map(t=>{
+      let note,btns='';
+      const ready=!t.has_material||t.read||t.passes>0||t.mastered;
+      if(!t.published)note='Hali yuklanmagan, sabr qiling';
+      else if(t.locked)note='Avval oldingi mavzuni tugating';
+      else{
+        if(t.has_material)btns+=`<button class="ghost rd" data-n="${t.num}">O'qish</button>`;
+        if(t.mastered){note='Tugatilgan ✓';btns+=`<button class="ghost go" data-n="${t.num}">Mashq</button>`}
+        else if(!ready)note='Avval mavzuni o\'qing';
+        else{note=t.passes?`Tasdiqlash: ${t.passes}/${d.need}`:'Test hali topshirilmagan';btns+=`<button class="go" data-n="${t.num}">Test</button>`}
+      }
+      return `<div class="topic ${!t.published||t.locked?'off':''}"><span class="n">${t.num}</span><div style="flex:1"><div>${esc(t.title)}</div><small>${note}</small></div><div class="bt">${btns}</div></div>`;
+    }).join('');
+  $('#nk').onclick=()=>nickForm(me,false);
+  const brk=$('#brk');
+  const upd=()=>{const left=(until-Date.now())/1000;if(left>0){brk.hidden=false;brk.textContent='Pauza: keyingi test '+mmss(left)+' dan keyin boshlanadi'}else brk.hidden=true};
+  upd();tick=setInterval(upd,1000);
+  document.querySelectorAll('.go').forEach(b=>b.onclick=()=>start(+b.dataset.n));
+  document.querySelectorAll('.rd').forEach(b=>b.onclick=()=>reading(+b.dataset.n));
+}
+async function reading(n){
+  stop();
+  let d;
+  try{d=await api('material',{action:'get',topic:n})}catch(x){alert(x.message);return home()}
+  app.innerHTML=`<header><b>${n}-mavzu</b><button class="ghost" id="bk">Orqaga</button></header><h2 style="margin-top:8px">${esc(d.title)}</h2>`+
+    (d.slides_url?`<a class="btn" href="${esc(d.slides_url)}" target="_blank" rel="noopener">Prezentatsiyani ochish</a><iframe class="pdf" src="${esc(d.slides_url)}"></iframe>`:'')+
+    (d.lecture?`<div class="lect">${esc(d.lecture)}</div>`:'')+
+    `<button id="dn"></button><p class="err" id="e"></p>`;
+  $('#bk').onclick=()=>home();
+  const dn=$('#dn');
+  if(d.read){dn.textContent='O\'qilgan ✓ Mavzularga qaytish';dn.onclick=()=>home();return}
+  let left=d.wait;
+  const upd=()=>{dn.textContent=left>0?`O'qib chiqdim (${left})`:'O\'qib chiqdim';dn.disabled=left>0};
+  upd();
+  tick=setInterval(()=>{if(left>0){left--;upd()}},1000);
+  dn.onclick=async()=>{
+    try{await api('material',{action:'done',topic:n});home()}
+    catch(x){$('#e').textContent=x.message;if(x.status===409){left=3;upd()}}
+  };
+}
+async function ratingView(){
+  const d=await api('rating');
+  const names={overall:'Umumiy',accuracy:'Eng aniq',speed:'Eng tez',mastered:'Mukammal'};
+  const L=d.lists[rl];
+  const row=r=>`<div class="rrow ${r.mine?'me':''}"><span class="rk">${r.rank}</span><span>${esc(r.name)}</span><span class="rv">${esc(r.value)}</span></div>`;
+  $('#view').innerHTML=`<div class="tabs">${Object.keys(names).map(k=>`<button class="chip ${k===rl?'on':''}" data-r="${k}">${names[k]}</button>`).join('')}</div>`+
+    (L.top.length?L.top.map(row).join(''):'<p class="sub">Hali natija yo\'q</p>')+
+    (L.me&&!L.top.some(r=>r.mine)?`<div class="rrow me"><span class="rk">${L.me.rank}</span><span>Siz</span><span class="rv">${esc(L.me.value)}</span></div>`:'');
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{rl=b.dataset.r;ratingView().catch(()=>{})});
+}
+function contactView(){
+  $('#view').innerHTML=`<section class="card"><h2 style="margin-top:0">Taklif yoki shikoyat</h2><p class="sub">Xabaringiz to'g'ridan-to'g'ri ustozga boradi.</p><textarea id="mb" rows="6" maxlength="1000"></textarea><button id="sd">Yuborish</button><p class="err" id="e"></p><p class="ok" id="o"></p></section>`;
+  $('#sd').onclick=async()=>{
+    $('#e').textContent='';$('#o').textContent='';
+    try{await api('me',{action:'send_message',body:$('#mb').value});$('#mb').value='';$('#o').textContent='Yuborildi. Rahmat!'}
+    catch(x){$('#e').textContent=x.message}
+  };
+}
+async function start(n){
+  try{show(await api('test',{action:'start',topic:n}),'test')}
+  catch(x){alert(x.message);if(x.status===401)login()}
+}
+function show(d,ep){
+  stop();
+  const end=Date.now()+d.seconds_left*1000;
+  let busy=false;
+  app.innerHTML=`<header><small>${ep==='duel'?'Duel · ':''}Savol ${d.n} / ${d.total}</small><b id="t">${d.seconds_left}</b></header><div class="bar"><i id="b"></i></div><h2 class="q">${esc(d.text)}</h2>`+
+    d.options.map((o,i)=>`<button class="opt" data-i="${i}">${esc(o)}</button>`).join('')+`<p class="sub" id="v" style="min-height:1.5em"></p>`;
+  const send=async i=>{
+    if(busy)return;busy=true;clearInterval(tick);
+    document.querySelectorAll('.opt').forEach(b=>b.disabled=true);
+    try{
+      const r=await api(ep,{action:'answer',run:d.run,choice:i});
+      const btn=document.querySelector(`.opt[data-i="${i}"]`);
+      if(btn)btn.classList.add(r.verdict?'ok':'bad');
+      $('#v').textContent=r.timedOut?'Vaqt tugadi':(r.verdict?'To\'g\'ri':'Xato');
+      setTimeout(()=>{
+        if(ep==='duel')r.done?duelWait():show(r.next,'duel');
+        else r.result?finish(r.result):show(r.next,'test');
+      },1100);
+    }catch(x){alert(x.message);home()}
+  };
+  document.querySelectorAll('.opt').forEach(b=>b.onclick=()=>send(+b.dataset.i));
+  tick=setInterval(()=>{
+    const left=(end-Date.now())/1000;
+    $('#t').textContent=Math.max(0,Math.ceil(left));
+    $('#b').style.width=Math.max(0,left/d.seconds*100)+'%';
+    if(left<=0)send(-1);
+  },200);
+}
+function finish(r){
+  stop();
+  const until=new Date(r.break_until).getTime();
+  let title,text;
+  if(r.passed&&r.mastered){title='Mavzu tugatildi!';text='Barcha tasdiqlash testlari 100% topshirildi.'}
+  else if(r.passed&&r.kind==='practice'){title='100%!';text='Mashq muvaffaqiyatli.'}
+  else if(r.passed){title='100%!';text=`Tasdiqlash testlari: ${r.passes} / ${r.need}. Yana testni topshiring.`}
+  else{title=`${r.correct} / ${r.total}`;text=r.kind==='practice'?'Mashq tugadi.':'Keyingi urinishda hammasi to\'g\'ri bo\'lishi kerak.'}
+  app.innerHTML=DOTS+`<section class="card"><div class="big">${esc(title)}</div><p>${esc(text)}</p><div class="banner" id="brk"></div><button id="back">Mavzularga qaytish</button></section>`;
+  const upd=()=>{const left=(until-Date.now())/1000;$('#brk').textContent=left>0?'Pauza: keyingi test '+mmss(left)+' dan keyin. Shu vaqt mavzuni qayta o\'qing.':'Pauza tugadi, davom etishingiz mumkin.'};
+  upd();tick=setInterval(upd,1000);
+  $('#back').onclick=()=>home();
+}
+async function checkDuel(){
   try{
-    const d=await api('topics');
-    app.innerHTML=`<header><div><small>Salom,</small><div><b>${esc(store.get('name'))}</b></div></div><button class="ghost" id="out">Chiqish</button></header><h2>Mavzular</h2>`+
-      d.topics.map(t=>`<div class="topic ${t.published?'':'off'}"><span class="n">${t.num}</span><div><div>${esc(t.title)}</div><small>${t.published?'Ochiq':'Hali yuklanmagan, sabr qiling'}</small></div></div>`).join('');
-    $('#out').onclick=()=>{store.clear();login()};
-  }catch{store.clear();login()}
+    const r=await api('duel',{action:'check',seen:seenDuel});
+    if(r.question){stop();show(r.question,'duel')}
+    else if(r.waiting){stop();duelWait()}
+    else if(r.result){stop();duelResult(r.result)}
+  }catch{}
+}
+function duelWait(){
+  stop();
+  app.innerHTML=DOTS+`<section class="card"><h1>Duel</h1><p>Siz tugatdingiz. Raqibingiz tugatishini kutyapmiz…</p></section>`;
+  dp=setInterval(async()=>{
+    try{
+      const r=await api('duel',{action:'check',seen:seenDuel});
+      if(r.result){stop();duelResult(r.result)}
+      else if(!r.waiting&&!r.question){stop();home()}
+    }catch{}
+  },2000);
+}
+function duelResult(r){
+  stop();seenDuel=r.id;
+  const title=r.outcome==='win'?'G\'alaba!':r.outcome==='lose'?'Mag\'lubiyat':'Durang';
+  app.innerHTML=DOTS+`<section class="card"><div class="big">${esc(title)}</div><p>Siz: ${r.me.c} / ${r.total} to'g'ri (${(r.me.ms/1000).toFixed(1)} s)</p><p>${esc(r.opp_name)}: ${r.opp.c} / ${r.total} to'g'ri (${(r.opp.ms/1000).toFixed(1)} s)</p><p class="sub">Duel reytingga ta'sir qilmaydi.</p><button id="back">Mavzularga qaytish</button></section>`;
+  $('#back').onclick=()=>home();
 }
 store.get('tok')?home():login();
 </script></body></html>

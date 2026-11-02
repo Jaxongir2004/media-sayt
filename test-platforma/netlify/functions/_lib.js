@@ -37,4 +37,10 @@ function check(pw, h) {
 const res = (code, obj) => ({ statusCode: code, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
 const bearer = e => (e.headers.authorization || '').replace('Bearer ', '');
 
-module.exports = { db, sign, verify, hash, check, res, bearer, same };
+async function settings() {
+  const o = {};
+  (await db('settings?select=key,value')).forEach(x => { o[x.key] = x.value; });
+  return o;
+}
+
+module.exports = { db, sign, verify, hash, check, res, bearer, same, settings };
