@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { db, sign, verify, hash, res, bearer, same, settings } = require('./_lib');
+const { db, sign, verify, hash, res, bearer, same, settings, ratingRows } = require('./_lib');
 
 const slug = s => s.toLowerCase().replace(/[‘’`'ʻʼ]/g, '').replace(/[^a-z0-9]/g, '');
 const shuffle = a => {
@@ -75,6 +75,13 @@ exports.handler = async e => {
     }
 
     if (b.action === 'set_published') {
+      if (b.published) {
+        const n = Number(b.num);
+        const mat = (await db(`materials?topic_num=eq.${n}&select=topic_num`))[0];
+        const qn = await db(`questions?topic_num=eq.${n}&archived=eq.false&select=id&limit=1`);
+        if (!mat) return res(400, { error: 'Avval mavzu materialini (maruza matni yoki prezentatsiya) saqlang' });
+        if (!qn.length) return res(400, { error: 'Avval savollar qo\'shing' });
+      }
       await db(`topics?num=eq.${Number(b.num)}`, { method: 'PATCH', body: JSON.stringify({ published: !!b.published }) });
       return res(200, { ok: true });
     }
@@ -110,6 +117,9 @@ exports.handler = async e => {
           await patch({ nickname: v });
           break;
         }
+        case 'delete':
+          await db(`students?id=eq.${id}`, { method: 'DELETE' });
+          break;
         case 'toggle_lock': await patch({ nick_locked: !cur.nick_locked }); break;
         case 'toggle_hidden': await patch({ hidden: !cur.hidden }); break;
         case 'toggle_block': await patch({ is_blocked: !cur.is_blocked }); break;
@@ -138,8 +148,20 @@ exports.handler = async e => {
     }
 
     if (b.action === 'list_messages') {
-      const m = await db('messages?select=id,body,is_read,created_at,students(first_name,last_name,nickname)&order=created_at.desc&limit=100');
+      let m;
+      try {
+        m = await db('messages?select=id,body,is_read,created_at,reply,replied_at,students(first_name,last_name,nickname)&order=created_at.desc&limit=100');
+      } catch (e2) {
+        m = await db('messages?select=id,body,is_read,created_at,students(first_name,last_name,nickname)&order=created_at.desc&limit=100');
+      }
       return res(200, { messages: m, unread: m.filter(x => !x.is_read).length });
+    }
+
+    if (b.action === 'reply_message') {
+      const text = String(b.text || '').trim().slice(0, 1000);
+      if (!text) return res(400, { error: 'Javob matni bo\'sh' });
+      await db(`messages?id=eq.${Number(b.id)}`, { method: 'PATCH', body: JSON.stringify({ reply: text, replied_at: new Date().toISOString(), reply_seen: false, is_read: true }) });
+      return res(200, { ok: true });
     }
 
     if (b.action === 'mark_read') {
@@ -155,13 +177,33 @@ exports.handler = async e => {
       for (const k of keys) {
         if (b.values && b.values[k] !== undefined) {
           const v = Math.round(Number(b.values[k]));
-          if (!Number.isFinite(v) || v < (k === 'confirm_runs' ? 0 : 1)) return res(400, { error: `${k} noto'g'ri` });
+          if (!Number.isFinite(v) || v < (['question_seconds', 'test_size'].includes(k) ? 1 : 0)) return res(400, { error: `${k} noto'g'ri` });
           rows.push({ key: k, value: String(v) });
         }
       }
       if (rows.length) await db('settings?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify(rows) });
       return res(200, { ok: true });
     }
+
+    if (b.action === 'dedupe_questions') {
+      const n = Number(b.num);
+      const qs = await db(`questions?topic_num=eq.${n}&archived=eq.false&select=id,body,opt_a,opt_b,opt_c,opt_d&order=id`);
+      const norm = x => String(x).toLowerCase().replace(/\s+/g, ' ').trim();
+      const seen = new Set(), dup = [];
+      qs.forEach(q => {
+        const k = norm(q.body) + '|' + [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map(norm).sort().join('|');
+        if (seen.has(k)) dup.push(q.id); else seen.add(k);
+      });
+      if (dup.length) await db(`questions?id=in.(${dup.join(',')})`, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
+      return res(200, { removed: dup.length });
+    }
+
+    if (b.action === 'clear_topic') {
+      await db(`questions?topic_num=eq.${Number(b.num)}&archived=eq.false`, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
+      return res(200, { ok: true });
+    }
+
+    if (b.action === 'rating_admin') return res(200, { rows: await ratingRows() });
 
     if (b.action === 'get_material') {
       const m = (await db(`materials?topic_num=eq.${Number(b.num)}&select=lecture,slides_url`))[0];

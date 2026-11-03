@@ -1,4 +1,4 @@
-const { db, verify, res, bearer, settings } = require('./_lib');
+const { db, verify, res, bearer, settings, num } = require('./_lib');
 const get = async p => (await db(p))[0];
 const qrow = id => get(`questions?id=eq.${id}&select=id,body,opt_a,opt_b,opt_c,opt_d,correct`);
 const sideOf = (d, sid) => (d.a_id === sid ? 'a' : d.b_id === sid ? 'b' : null);
@@ -35,7 +35,7 @@ exports.handler = async e => {
     const p = verify(bearer(e));
     if (!p || p.role !== 'student') return res(401, { error: 'Qayta kiring' });
     const b = JSON.parse(e.body || '{}');
-    const sec = Number((await settings()).question_seconds) || 15;
+    const sec = Math.max(1, num((await settings()).question_seconds, 15));
     const d = await get(`duels?or=(a_id.eq.${p.sid},b_id.eq.${p.sid})&status=in.(running,finished)&order=id.desc&limit=1`);
 
     if (b.action === 'check') {

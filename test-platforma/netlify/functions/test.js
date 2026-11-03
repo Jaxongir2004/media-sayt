@@ -1,4 +1,4 @@
-const { db, verify, res, bearer, settings } = require('./_lib');
+const { db, verify, res, bearer, settings, num: toNum } = require('./_lib');
 
 const shuffle = a => {
   a = [...a];
@@ -24,10 +24,10 @@ exports.handler = async e => {
     const b = JSON.parse(e.body || '{}');
     const st = await settings();
     const S = {
-      sec: Number(st.question_seconds) || 15,
-      brk: Number(st.break_minutes) || 10,
-      conf: st.confirm_runs === undefined ? 2 : Number(st.confirm_runs),
-      size: Number(st.test_size) || 10,
+      sec: Math.max(1, toNum(st.question_seconds, 15)),
+      brk: Math.max(0, toNum(st.break_minutes, 10)),
+      conf: Math.max(0, toNum(st.confirm_runs, 2)),
+      size: Math.max(1, toNum(st.test_size, 10)),
     };
     const me = await get(`students?id=eq.${p.sid}&select=id,is_blocked,break_until`);
     if (!me || me.is_blocked) return res(401, { error: 'Qayta kiring' });
@@ -46,7 +46,8 @@ exports.handler = async e => {
         }
         const pr = await get(`progress?student_id=eq.${me.id}&topic_num=eq.${num}&select=passes,mastered,read_at`);
         const mat = await get(`materials?topic_num=eq.${num}&select=topic_num`);
-        if (mat && !(pr && (pr.read_at || pr.passes > 0 || pr.mastered))) return res(403, { error: 'Avval mavzuni o\'qing' });
+        if (!mat) return res(403, { error: 'Mavzu materiali hali yuklanmagan' });
+        if (!(pr && (pr.read_at || pr.passes > 0 || pr.mastered))) return res(403, { error: 'Avval mavzuni o\'qing' });
         const kind = pr && pr.mastered ? 'practice' : pr && pr.passes > 0 ? 'confirm' : 'main';
         const bank = await db(`questions?topic_num=eq.${num}&archived=eq.false&select=id,correct`);
         if (!bank.length) return res(403, { error: 'Bu mavzuda savollar yo\'q' });
@@ -54,12 +55,13 @@ exports.handler = async e => {
         const cor = {};
         bank.forEach(x => { cor[x.id] = x.correct - 1; });
         const prevPos = {};
-        const last = await get(`runs?student_id=eq.${me.id}&topic_num=eq.${num}&order=id.desc&limit=1&select=qids,perms`);
-        if (last) {
-          const cs = await db(`questions?id=in.(${last.qids.join(',')})&select=id,correct`);
+        const hist = await db(`runs?student_id=eq.${me.id}&topic_num=eq.${num}&order=id.desc&limit=10&select=qids,perms`);
+        if (hist.length) {
+          const allIds = [...new Set(hist.flatMap(h => h.qids))];
+          const cs = await db(`questions?id=in.(${allIds.join(',')})&select=id,correct`);
           const cm = {};
           cs.forEach(x => { cm[x.id] = x.correct - 1; });
-          last.qids.forEach((id, i) => { prevPos[id] = last.perms[i].indexOf(cm[id]); });
+          hist.forEach(h => h.qids.forEach((id, i) => { if (prevPos[id] === undefined) prevPos[id] = h.perms[i].indexOf(cm[id]); }));
         }
         const perms = ids.map(id => {
           let pm = shuffle([0, 1, 2, 3]);

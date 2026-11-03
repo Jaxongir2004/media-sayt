@@ -56,3 +56,5 @@ select{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px sol
 .winner{font-size:40px;font-weight:800;text-align:center;margin:0 0 16px;color:#12805c}
 .bigonly{display:none}.bigscr .bigonly{display:inline-block}
 .bigscr header,.bigscr .tabs,.bigscr #dform{display:none}
+.tabs{flex-wrap:wrap}
+.acts .danger{color:#d92d20;border-color:#d92d20}

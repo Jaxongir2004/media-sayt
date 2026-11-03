@@ -1,4 +1,4 @@
-const { db, verify, res, bearer, settings } = require('./_lib');
+const { db, verify, res, bearer, settings, num: toNum } = require('./_lib');
 const get = async p => (await db(p))[0];
 
 exports.handler = async e => {
@@ -7,15 +7,11 @@ exports.handler = async e => {
     if (!p || p.role !== 'student') return res(401, { error: 'Qayta kiring' });
     const b = JSON.parse(e.body || '{}');
     const num = Number(b.topic);
-    const need = Number((await settings()).reading_seconds) || 60;
+    const need = Math.max(0, toNum((await settings()).reading_seconds, 60));
     const me = await get(`students?id=eq.${p.sid}&select=id,is_blocked`);
     if (!me || me.is_blocked) return res(401, { error: 'Qayta kiring' });
     const topic = await get(`topics?num=eq.${num}&select=title,published`);
     if (!topic || !topic.published) return res(403, { error: 'Mavzu hali yuklanmagan' });
-    if (num > 1) {
-      const prev = await get(`progress?student_id=eq.${me.id}&topic_num=eq.${num - 1}&select=mastered`);
-      if (!prev || !prev.mastered) return res(403, { error: 'Avval oldingi mavzuni tugating' });
-    }
     const m = await get(`materials?topic_num=eq.${num}&select=lecture,slides_url`);
     if (!m) return res(404, { error: 'Bu mavzu uchun material yuklanmagan' });
     let pr = await get(`progress?student_id=eq.${me.id}&topic_num=eq.${num}&select=read_at,read_started`);

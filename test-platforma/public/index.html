@@ -38,7 +38,7 @@ async function home(tab){
     app.innerHTML=`<div class="banner">${esc(x.message)}</div><button id="rt">Qayta urinish</button>`;$('#rt').onclick=()=>home(tab);return;
   }
   if(!me.nickname)return nickForm(me,true);
-  app.innerHTML=`<header><div><small>Salom,</small><div><b>${esc(store.get('name'))}</b></div></div><button class="ghost" id="out">Chiqish</button></header><div class="tabs">${[['t','Mavzular'],['r','Reyting'],['k','Taklif']].map(([k,l])=>`<button class="tab ${k===tab?'on':''}" data-k="${k}">${l}</button>`).join('')}</div><div id="view"></div>`;
+  app.innerHTML=`<header><div><small>Salom,</small><div><b>${esc(store.get('name'))}</b></div></div><button class="ghost" id="out">Chiqish</button></header><div class="tabs">${[['t','Mavzular'],['r','Reyting'],['k','Taklif'+(me.new_replies?` (${me.new_replies})`:'')]].map(([k,l])=>`<button class="tab ${k===tab?'on':''}" data-k="${k}">${l}</button>`).join('')}</div><div id="view"></div>`;
   $('#out').onclick=()=>{store.clear();login()};
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>home(b.dataset.k));
   Promise.resolve(({t:topicsView,r:ratingView,k:contactView})[tab](me)).catch(x=>{if(x.status===401){store.clear();login()}else $('#view').innerHTML=`<div class="banner">${esc(x.message)}</div>`});
@@ -60,16 +60,18 @@ async function topicsView(me){
   $('#view').innerHTML=`<div class="banner">Nickname: <b>${esc(me.nickname)}</b> <button class="ghost" id="nk" style="float:right">O'zgartirish</button></div><div class="banner" id="brk" hidden></div>`+
     d.topics.map(t=>{
       let note,btns='';
-      const ready=!t.has_material||t.read||t.passes>0||t.mastered;
       if(!t.published)note='Hali yuklanmagan, sabr qiling';
-      else if(t.locked)note='Avval oldingi mavzuni tugating';
       else{
         if(t.has_material)btns+=`<button class="ghost rd" data-n="${t.num}">O'qish</button>`;
-        if(t.mastered){note='Tugatilgan ✓';btns+=`<button class="ghost go" data-n="${t.num}">Mashq</button>`}
-        else if(!ready)note='Avval mavzuni o\'qing';
+        const ready=t.has_material&&(t.read||t.passes>0||t.mastered);
+        if(t.locked)note='Testni ishlash uchun avval oldingi mavzu testini tugating';
+        else if(!t.has_material)note='Material hali yuklanmagan';
+        else if(t.mastered){note='Tugatilgan ✓';btns+=`<button class="ghost go" data-n="${t.num}">Mashq</button>`}
+        else if(!ready)note='Testdan oldin mavzuni o\'qing';
         else{note=t.passes?`Tasdiqlash: ${t.passes}/${d.need}`:'Test hali topshirilmagan';btns+=`<button class="go" data-n="${t.num}">Test</button>`}
       }
-      return `<div class="topic ${!t.published||t.locked?'off':''}"><span class="n">${t.num}</span><div style="flex:1"><div>${esc(t.title)}</div><small>${note}</small></div><div class="bt">${btns}</div></div>`;
+      if(t.published&&t.best!=null)note+=' · Eng yaxshi natija: '+t.best+'%';
+      return `<div class="topic ${!t.published?'off':''}"><span class="n">${t.num}</span><div style="flex:1"><div>${esc(t.title)}</div><small>${note}</small></div><div class="bt">${btns}</div></div>`;
     }).join('');
   $('#nk').onclick=()=>nickForm(me,false);
   const brk=$('#brk');
@@ -108,13 +110,20 @@ async function ratingView(){
     (L.me&&!L.top.some(r=>r.mine)?`<div class="rrow me"><span class="rk">${L.me.rank}</span><span>Siz</span><span class="rv">${esc(L.me.value)}</span></div>`:'');
   document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{rl=b.dataset.r;ratingView().catch(()=>{})});
 }
-function contactView(){
-  $('#view').innerHTML=`<section class="card"><h2 style="margin-top:0">Taklif yoki shikoyat</h2><p class="sub">Xabaringiz to'g'ridan-to'g'ri ustozga boradi.</p><textarea id="mb" rows="6" maxlength="1000"></textarea><button id="sd">Yuborish</button><p class="err" id="e"></p><p class="ok" id="o"></p></section>`;
+async function contactView(){
+  $('#view').innerHTML=`<section class="card"><h2 style="margin-top:0">Taklif yoki shikoyat</h2><p class="sub">Xabaringiz to'g'ridan-to'g'ri ustozga boradi.</p><textarea id="mb" rows="6" maxlength="1000"></textarea><button id="sd">Yuborish</button><p class="err" id="e"></p><p class="ok" id="o"></p></section><div id="hist"></div>`;
+  const hist=async()=>{
+    try{
+      const d=await api('me',{action:'my_messages'});
+      $('#hist').innerHTML=d.messages.length?'<h2>Xabarlaringiz</h2>'+d.messages.map(m=>`<div class="banner"><small>${esc(new Date(m.created_at).toLocaleDateString())}</small><div style="white-space:pre-wrap">${esc(m.body)}</div>${m.reply?`<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)"><small>Ustoz javobi</small><div style="white-space:pre-wrap"><b>${esc(m.reply)}</b></div></div>`:''}</div>`).join(''):'';
+    }catch{}
+  };
   $('#sd').onclick=async()=>{
     $('#e').textContent='';$('#o').textContent='';
-    try{await api('me',{action:'send_message',body:$('#mb').value});$('#mb').value='';$('#o').textContent='Yuborildi. Rahmat!'}
+    try{await api('me',{action:'send_message',body:$('#mb').value});$('#mb').value='';$('#o').textContent='Yuborildi. Rahmat!';hist()}
     catch(x){$('#e').textContent=x.message}
   };
+  await hist();
 }
 async function start(n){
   try{show(await api('test',{action:'start',topic:n}),'test')}
